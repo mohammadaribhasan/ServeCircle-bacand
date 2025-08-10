@@ -29,6 +29,50 @@ async function run() {
     const db = client.db("eventPlatform");
     const eventsCollection = db.collection("events");
     const joinedEventsCollection = db.collection("joinedEvents");
+    const pastEventsCollection = db.collection("pastEvents"); // ✅ FIXED: Declare this
+
+    // --------------------------
+    // Move expired events to pastEvents
+    // --------------------------
+    const movePastEvents = async () => {
+      const now = new Date();
+      console.log("Running past events migration job at", now);
+
+      try {
+        const expiredEvents = await eventsCollection
+          .find({ eventDate: { $lt: now.toISOString() } })
+          .toArray();
+
+        if (expiredEvents.length > 0) {
+          console.log(
+            `Found ${expiredEvents.length} expired events, moving...`
+          );
+
+          // Insert into pastEvents
+          await pastEventsCollection.insertMany(expiredEvents);
+
+          // Remove from events collection
+          const expiredIds = expiredEvents.map((ev) => ev._id);
+          await eventsCollection.deleteMany({ _id: { $in: expiredIds } });
+
+          console.log("Expired events moved successfully.");
+        } else {
+          console.log("No expired events to move.");
+        }
+      } catch (err) {
+        console.error("Error moving past events:", err);
+      }
+    };
+
+    // Run on server start
+    await movePastEvents();
+
+    // Optionally run every 1 hour
+    setInterval(movePastEvents, 60 * 60 * 1000);
+
+    // --------------------------
+    // API Routes
+    // --------------------------
 
     // Create Event
     app.post("/events", async (req, res) => {
@@ -113,7 +157,6 @@ async function run() {
           .send({ success: false, message: "Missing eventId or userEmail" });
       }
 
-      // Check if already joined
       const exists = await joinedEventsCollection.findOne({
         eventId,
         userEmail,
@@ -169,6 +212,26 @@ async function run() {
         res
           .status(404)
           .send({ success: false, message: "Event not found or not joined" });
+      }
+    });
+
+    // ✅ Past Events API
+    app.get("/events/past", async (req, res) => {
+      try {
+        const pastEvents = await pastEventsCollection
+          .find({})
+          .sort({ eventDate: -1 })
+          .toArray();
+
+        res.send({ success: true, events: pastEvents });
+      } catch (error) {
+        console.error("Failed to get past events:", error);
+        res
+          .status(500)
+          .send({
+            success: false,
+            message: "Server error fetching past events",
+          });
       }
     });
 
